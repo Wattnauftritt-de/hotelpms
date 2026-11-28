@@ -24,6 +24,11 @@ permissions:
   contents: read
   actions: read
 
+# Alle Jobs auf den Organisations-Laeufern (`org-ci`), nicht auf den von
+# GitHub gestellten: die zaehlen Minuten, die eigenen nicht. Was ein Job vom
+# Laeufer braucht, steht daher nicht mehr selbstverstaendlich bereit: Docker
+# fuer den Datenbankdienst, git, curl, unzip, Java (check-erechnung.sh) und
+# gh (`vorab`). Node und pnpm holen sich die Jobs selbst.
 jobs:
   # --------------------------------------------------------------------
   # Ist genau dieser Quellstand schon gruen durch CI gekommen?
@@ -45,7 +50,7 @@ jobs:
   # `success`, und `freigeben.yml` findet ihn wie bisher.
   # --------------------------------------------------------------------
   vorab:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, org-ci]
     outputs:
       baum: ${{ steps.baum.outputs.baum }}
       geprueft: ${{ steps.vermerk.outputs.geprueft }}
@@ -87,7 +92,7 @@ jobs:
   pruefen:
     needs: vorab
     if: needs.vorab.outputs.geprueft != 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, org-ci]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
       # Keine version-Angabe: package.json nennt pnpm unter "packageManager",
@@ -143,7 +148,7 @@ jobs:
   tests:
     needs: vorab
     if: needs.vorab.outputs.geprueft != 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, org-ci]
     strategy:
       # Ein roter Anteil beantwortet die Frage noch nicht: liegt es an der
       # Aenderung oder an einer Datei, die zufaellig in dieser Gruppe
@@ -160,14 +165,13 @@ jobs:
         options: >-
           --health-cmd pg_isready --health-interval 10s
           --health-timeout 5s --health-retries 5
-        ports: ['5432:5432']
+        # Ohne festen Port auf dem Host. Auf den Organisations-Laeufern
+        # teilen sich mehrere Laeufer eine Maschine; vier Anteile mit
+        # `5432:5432` gleichzeitig dort, und drei davon starten nicht, weil
+        # der Port vergeben ist. Docker waehlt einen freien, der erste
+        # Schritt liest ihn aus.
+        ports: ['5432']
     env:
-      PGHOST: 127.0.0.1
-      PGUSER: postgres
-      PGPASSWORD: postgres
-      TEST_DATABASE_URL: postgres://hotelpms_app:devapp@127.0.0.1:5432/hotelpms_test
-      TEST_DATABASE_URL_OWNER: postgres://hotelpms_owner:devowner@127.0.0.1:5432/hotelpms_test
-      TEST_DATABASE_URL_MCP: postgres://hotelpms_mcp:devmcp@127.0.0.1:5432/hotelpms_test
       # Kein DATABASE_URL hier: `packages/testing/src/setup.ts` setzt es aus
       # TEST_DATABASE_URL und weist einen Lauf ab, in dem beide dieselbe
       # Datenbank nennen -- lokal ist DATABASE_URL die Entwicklungsdatenbank.
@@ -178,14 +182,31 @@ jobs:
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda  # v4.1.0
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af  # v4.1.0
         with: { node-version: 22, cache: pnpm }
-      - name: Datenbankrollen anlegen
+      # Die Adressen erst hier, nicht unter `env:` des Jobs: der Port steht
+      # erst fest, wenn der Dienst laeuft, und `job.services` ist dort noch
+      # nicht lesbar.
+      - name: Datenbankadresse setzen
+        env:
+          PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
-          psql -c "CREATE ROLE hotelpms_owner LOGIN PASSWORD 'devowner' BYPASSRLS;"
-          psql -c "CREATE ROLE hotelpms_app LOGIN PASSWORD 'devapp';"
-          psql -c "CREATE ROLE hotelpms_readonly LOGIN PASSWORD 'devro';"
-          psql -c "CREATE ROLE hotelpms_mcp LOGIN PASSWORD 'devmcp'; GRANT pg_read_all_stats TO hotelpms_mcp;"
-          psql -c "CREATE DATABASE hotelpms_test OWNER hotelpms_owner;"
-          psql -d hotelpms_test -c "CREATE EXTENSION pg_trgm; CREATE EXTENSION pgcrypto;"
+          {
+            echo "TEST_DATABASE_URL=postgres://hotelpms_app:devapp@127.0.0.1:$PORT/hotelpms_test"
+            echo "TEST_DATABASE_URL_OWNER=postgres://hotelpms_owner:devowner@127.0.0.1:$PORT/hotelpms_test"
+            echo "TEST_DATABASE_URL_MCP=postgres://hotelpms_mcp:devmcp@127.0.0.1:$PORT/hotelpms_test"
+          } >> "$GITHUB_ENV"
+      # psql aus dem Dienstbehaelter, nicht vom Laeufer: ein eigener Laeufer
+      # bringt den Client nicht zwingend mit, und Docker hat er ohnehin.
+      - name: Datenbankrollen anlegen
+        env:
+          PG: ${{ job.services.postgres.id }}
+        run: |
+          sql() { docker exec "$PG" psql -v ON_ERROR_STOP=1 -U postgres "$@"; }
+          sql -c "CREATE ROLE hotelpms_owner LOGIN PASSWORD 'devowner' BYPASSRLS;"
+          sql -c "CREATE ROLE hotelpms_app LOGIN PASSWORD 'devapp';"
+          sql -c "CREATE ROLE hotelpms_readonly LOGIN PASSWORD 'devro';"
+          sql -c "CREATE ROLE hotelpms_mcp LOGIN PASSWORD 'devmcp'; GRANT pg_read_all_stats TO hotelpms_mcp;"
+          sql -c "CREATE DATABASE hotelpms_test OWNER hotelpms_owner;"
+          sql -d hotelpms_test -c "CREATE EXTENSION pg_trgm; CREATE EXTENSION pgcrypto;"
       - run: pnpm install --frozen-lockfile
       - run: pnpm vitest run --shard=${{ matrix.shard }}/4
 
@@ -197,7 +218,7 @@ jobs:
   # --------------------------------------------------------------------
   gruen:
     needs: [vorab, pruefen, tests]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, org-ci]
     steps:
       - run: echo "${{ needs.vorab.outputs.baum }}" > gruen.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2

@@ -43,7 +43,11 @@ concurrency:
 
 jobs:
   freigeben:
-    runs-on: ubuntu-latest
+    # Organisations-Laeufer wie ci.yml. Der Schluessel fuer den Tag liegt
+    # dort nur waehrend des Schritts in RUNNER_TEMP; die Falle unten raeumt
+    # ihn auch dann weg, wenn ein Befehl dazwischen scheitert -- anders als
+    # bei GitHub wird diese Maschine nach dem Lauf nicht verworfen.
+    runs-on: [self-hosted, linux, x64, org-ci]
     # Die Umgebung `produktion` (Bedrohungsanalyse 23.10.2026, T8). Ohne
     # Regeln aendert sie nichts; mit ihnen ist sie die einzige Stelle, an der
     # GitHub eine Freigabe aufhalten kann, bevor der Tag steht: eine
@@ -182,6 +186,7 @@ jobs:
             # jeden Server an, der sich als github.com ausgibt.
             umask 077
             dir="$RUNNER_TEMP/tagkey"
+            trap 'rm -rf "$dir"' EXIT
             mkdir -p "$dir"
             # Aus einem Windows-Editor kopiert, traegt der Schluessel CRLF
             # und oft Leerzeichen am Rand; ssh meldet dann nur "error in
